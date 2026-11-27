@@ -1,0 +1,549 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>L-Shape Corner Collision Prevention – 3D</title>
+
+<style>
+:root {
+  --bg:#eef1f6;
+  --fg:#141a26;
+  --card:#ffffffd9;
+  --bd:#c9d1e0;
+  --ac:#1d4ed8;
+  --ok:#15803d;
+  --wn:#b45309;
+  --dg:#b91c1c;
+  box-sizing:border-box;
+  padding-top:env(safe-area-inset-top,0px);
+  padding-bottom:env(safe-area-inset-bottom,0px)
+}
+
+@media (prefers-color-scheme:dark) {
+  :root:not([data-theme="light"]) {
+    --bg:#0b1220;
+    --fg:#e6ecf8;
+    --card:#141c2bd9;
+    --bd:#2a3652;
+    --ac:#7aa2ff;
+    --ok:#4ade80;
+    --wn:#fbbf24;
+    --dg:#f87171
+  }
+}
+
+:root[data-theme="dark"] {
+  --bg:#0b1220;
+  --fg:#e6ecf8;
+  --card:#141c2bd9;
+  --bd:#2a3652;
+  --ac:#7aa2ff;
+  --ok:#4ade80;
+  --wn:#fbbf24;
+  --dg:#f87171
+}
+
+html,body {
+  height:100%;
+  margin:0
+}
+
+body {
+  background:var(--bg);
+  color:var(--fg);
+  font:14px/1.4 system-ui,-apple-system,Segoe UI,sans-serif;
+  display:flex;
+  flex-direction:column
+}
+
+#wrap {
+  position:relative;
+  flex:1;
+  min-height:0
+}
+
+canvas {
+  display:block;
+  width:100%;
+  height:100%;
+  touch-action:none
+}
+
+.hud {
+  position:absolute;
+  left:8px;
+  right:8px;
+  top:8px;
+  display:flex;
+  flex-direction:column;
+  gap:6px;
+  pointer-events:none;
+  max-width:430px
+}
+
+.card {
+  background:var(--card);
+  border:1px solid var(--bd);
+  border-radius:10px;
+  padding:8px 10px
+}
+
+#st {
+  font-weight:700;
+  font-size:15px
+}
+
+#rd {
+  font-size:12.5px;
+  display:grid;
+  grid-template-columns:1fr 1fr;
+  gap:2px 12px
+}
+
+.r { color:var(--dg);font-weight:700 }
+.g { color:var(--ok);font-weight:700 }
+
+.bar {
+  display:flex;
+  gap:6px;
+  padding:8px;
+  flex-wrap:wrap;
+  border-top:1px solid var(--bd)
+}
+
+button {
+  flex:1;
+  min-width:90px;
+  padding:10px 8px;
+  border:1px solid var(--ac);
+  border-radius:8px;
+  background:var(--ac);
+  color:#fff;
+  font:inherit;
+  font-weight:600;
+  cursor:pointer
+}
+</style>
+</head>
+
+<body>
+
+<div id="wrap">
+  <canvas id="cv"></canvas>
+
+  <div class="hud">
+    <div class="card" id="st">Pick a scenario below</div>
+    <div class="card" id="rd"></div>
+    <div class="card" style="font-size:12px">
+      Drag to rotate, scroll to zoom
+    </div>
+  </div>
+</div>
+
+<div class="bar">
+  <button id="bA">Car from Side A</button>
+  <button id="bB">Car from Side B</button>
+  <button id="bAB">Both sides</button>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+const clamp = (v,a,b) => Math.max(a,Math.min(b,v));
+
+const cv = $('cv');
+const g = cv.getContext('2d');
+const wrap = $('wrap');
+
+let W=0,H=0,dpr=1,ang=0,zoom=1,SC=1,OX=0,OY=0;
+
+function rs() {
+  dpr=Math.min(devicePixelRatio||1,2);
+  W=wrap.clientWidth;
+  H=wrap.clientHeight;
+  cv.width=W*dpr;
+  cv.height=H*dpr
+}
+
+addEventListener('resize',rs);
+rs();
+
+const rot = (x,z) => {
+  const c=Math.cos(ang),s=Math.sin(ang);
+  return [x*c-z*s,x*s+z*c]
+};
+
+const P = (x,y,z) => {
+  const r=rot(x,z);
+  return [
+    OX-(r[0]+r[1])*.866*SC,
+    OY+(r[0]-r[1])*.5*SC-y*SC
+  ]
+};
+
+const sh = (h,f) =>
+  'rgb('+[16,8,0].map(s =>
+    Math.round((h>>s&255)*f)).join(',')+')';
+
+function poly(pts,fill,al) {
+  g.globalAlpha=al||1;
+  g.fillStyle=fill;
+  g.beginPath();
+  pts.forEach((p,i)=>i?g.lineTo(p[0],p[1]):g.moveTo(p[0],p[1]));
+  g.closePath();
+  g.fill();
+  g.globalAlpha=1
+}
+
+const quad = (x0,x1,z0,z1,y,fill,al) =>
+  poly([
+    P(x0,y,z0),
+    P(x1,y,z0),
+    P(x1,y,z1),
+    P(x0,y,z1)
+  ],fill,al);
+
+function ob(L,x,z,l,w,y0,y1,th,col,off) {
+  const f=[Math.cos(th),-Math.sin(th)];
+  const r=[Math.sin(th),Math.cos(th)];
+
+  const cs=[[1,1],[1,-1],[-1,-1],[-1,1]].map(q=>[
+    x+q[0]*l*f[0]+q[1]*w*r[0],
+    z+q[0]*l*f[1]+q[1]*w*r[1]
+  ]);
+
+  const rc=rot(x,z), ck=rc[0]-rc[1];
+
+  L.push({
+    k:ck+(off||0),
+    d:()=>{
+      for(let i=0;i<4;i++) {
+        const a=cs[i],b=cs[(i+1)%4];
+        const m=rot((a[0]+b[0])/2,(a[1]+b[1])/2);
+
+        if(m[0]-m[1]>ck)
+          poly([
+            P(a[0],y0,a[1]),
+            P(b[0],y0,b[1]),
+            P(b[0],y1,b[1]),
+            P(a[0],y1,a[1])
+          ],sh(col,i%2?.62:.8))
+      }
+
+      poly(cs.map(q=>P(q[0],y1,q[1])),sh(col,1))
+    }
+  })
+}
+
+function dot(L,x,y,z,rad,fill) {
+  const rc=rot(x,z);
+
+  L.push({
+    k:rc[0]-rc[1]+.05,
+    d:()=>{
+      const p=P(x,y,z);
+      g.fillStyle=fill;
+      g.beginPath();
+      g.arc(p[0],p[1],rad*SC,0,7);
+      g.fill()
+    }
+  })
+}
+
+// Simulation state
+const K={
+  A:{on:false,s:0,v:9},
+  B:{on:false,s:0,v:9}
+};
+
+let run=false,done=false,hit=false,t=0,lastBeep=0,ac=null;
+
+function pose(k,s) {
+  const d=1.75;
+
+  if(k==='A') {
+    const th=-Math.PI/2*clamp((s-31.75)/4,0,1);
+    return s<33.75
+      ?[-32+s,-d,th]
+      :[d,-d+s-33.75,th]
+  }
+
+  const th=Math.PI/2+Math.PI/2*clamp((s-28.25)/4,0,1);
+
+  return s<30.25
+    ?[-d,32-s,th]
+    :[-d-(s-30.25),d,th]
+}
+
+function start(a,b) {
+  K.A={on:a,s:0,v:9};
+  K.B={on:b,s:0,v:9};
+
+  run=true;
+  done=false;
+  hit=false;
+
+  try {
+    ac=ac||new(window.AudioContext||window.webkitAudioContext)();
+    ac.resume()
+  } catch(e) {}
+}
+
+function beep() {
+  if(!ac)return;
+
+  try {
+    const o=ac.createOscillator();
+    const n=ac.createGain();
+
+    o.frequency.value=950;
+    n.gain.value=.08;
+
+    o.connect(n);
+    n.connect(ac.destination);
+
+    o.start();
+    o.stop(ac.currentTime+.15)
+  } catch(e) {}
+}
+
+$('bA').onclick=()=>start(true,false);
+$('bB').onclick=()=>start(false,true);
+$('bAB').onclick=()=>start(true,true);
+
+// Drag to rotate, wheel to zoom
+let dr=null;
+
+cv.onpointerdown=e=>{
+  cv.setPointerCapture(e.pointerId);
+  dr=e.clientX
+};
+
+cv.onpointermove=e=>{
+  if(dr!==null) {
+    ang+=(e.clientX-dr)*.008;
+    dr=e.clientX
+  }
+};
+
+cv.onpointerup=cv.onpointercancel=()=>dr=null;
+
+cv.onwheel=e=>{
+  e.preventDefault();
+  zoom=clamp(zoom*(e.deltaY>0?.93:1.07),.6,2.5)
+};
+
+let last=performance.now();
+
+function loop(n) {
+  const dt=Math.min((n-last)/1000,.05);
+  last=n;
+  t+=dt;
+
+  const a=K.A,b=K.B;
+
+  const dA=a.on&&a.s>6&&a.s<36;
+  const dB=b.on&&b.s>6&&b.s<36;
+  const buz=dA&&dB;
+
+  if(run&&!hit) {
+    const brake=buz&&b.s<29;
+
+    b.v=clamp(b.v+(brake?-14:8)*dt,0,9);
+
+    if(a.on)a.s+=a.v*dt;
+    if(b.on)b.s+=b.v*dt;
+
+    if(brake&&b.s>26) {
+      b.s=26;
+      b.v=0
+    }
+
+    if(a.on&&b.on) {
+      const p=pose('A',a.s);
+      const q=pose('B',b.s);
+
+      if(Math.hypot(p[0]-q[0],p[1]-q[1])<3.2) {
+        hit=true;
+        run=false
+      }
+    }
+
+    if((!a.on||a.s>=64)&&(!b.on||b.s>=64)) {
+      done=true;
+      run=false
+    }
+
+    a.s=Math.min(a.s,64);
+    b.s=Math.min(b.s,64)
+  }
+
+  const bl=Math.floor(t*4)%2===0;
+  const redA=dB,redB=dA;
+  const RED=(bl||!buz)?'#ef4444':'#5a1010';
+
+  // Camera
+  SC=Math.min(W/80,H/46)*zoom;
+  OX=0;
+  OY=0;
+
+  const c0=P(-8,0,8);
+  OX=W/2-c0[0];
+  OY=H*.55-c0[1];
+
+  g.setTransform(dpr,0,0,dpr,0,0);
+  g.fillStyle='#0b1220';
+  g.fillRect(0,0,W,H);
+
+  quad(-70,70,-70,70,0,'#1b2a1f');
+
+  quad(-35,3.5,-3.5,3.5,0,'#2b2f38');
+  quad(-3.5,3.5,-3.5,35,0,'#2b2f38');
+
+  g.strokeStyle='#e8e8e8';
+  g.lineWidth=Math.max(1,SC*.15);
+  g.setLineDash([SC*1.5,SC*1.5]);
+
+  g.beginPath();
+
+  let p1=P(-34,0,0);
+  let p2=P(-3.5,0,0);
+
+  g.moveTo(p1[0],p1[1]);
+  g.lineTo(p2[0],p2[1]);
+
+  p1=P(0,0,-3.5);
+  p2=P(0,0,34);
+
+  g.moveTo(p1[0],p1[1]);
+  g.lineTo(p2[0],p2[1]);
+
+  g.stroke();
+  g.setLineDash([]);
+
+  quad(-26,3,-3,3,.05,dA?'#f59e0b':'#38bdf8',.35);
+  quad(-3,3,-4,26,.06,dB?'#f59e0b':'#38bdf8',.35);
+
+  const L=[];
+
+  ob(L,-16.5,16.5,12.5,12.5,0,7,0,0x56627a);
+  ob(L,12,19,7,13,0,4,0,0x3d4659);
+  ob(L,-20,-10,15,6,0,4,0,0x3d4659);
+
+  for(const [x,z,red] of [[-6,-5,redA],[5,6,redB]]) {
+    ob(L,x,z,.15,.15,0,3.2,0,0x9aa4b8);
+    ob(L,x,z,.45,.2,1.1,1.6,0,0x0ea5a0);
+    dot(L,x,3.8,z,.55,red?RED:'#22c55e')
+  }
+
+  ob(L,5,-5,.15,.15,0,2,0,0x9aa4b8);
+  ob(L,5,-5,.7,.7,2,2.8,0,
+    buz?(bl?0xef4444:0x7f1d1d):0x64748b);
+
+  if(buz) {
+    for(let i=0;i<3;i++) {
+      const f=(t*1.2+i/3)%1;
+      const rc=rot(5,-5);
+
+      L.push({
+        k:rc[0]-rc[1]+.05,
+        d:()=>{
+          const p=P(5,2.4,-5);
+          g.globalAlpha=1-f;
+          g.strokeStyle='#ef4444';
+          g.lineWidth=2;
+          g.beginPath();
+
+          g.ellipse(
+            p[0],p[1],
+            (1+f*5)*SC*1.1,
+            (1+f*5)*SC*.55,
+            0,0,7
+          );
+
+          g.stroke();
+          g.globalAlpha=1
+        }
+      })
+    }
+  }
+
+  for(const [k,col] of [['A',0x3b82f6],['B',0xf59e0b]]) {
+    if(!K[k].on)continue;
+
+    const p=pose(k,K[k].s);
+    const th=p[2];
+    const c=Math.cos(th),s=Math.sin(th);
+
+    ob(L,p[0],p[1],2.1,1,0,1.2,th,col);
+
+    ob(
+      L,
+      p[0]-.3*c,
+      p[1]+.3*s,
+      1.1,.9,1.2,2,th,0xdde6f5,.01
+    );
+
+    dot(L,p[0]+2.1*c,.8,p[1]-2.1*s,.3,'#fff3b0')
+  }
+
+  L.sort((u,v)=>u.k-v.k);
+  L.forEach(o=>o.d());
+
+  let m,c='var(--fg)';
+
+  if(hit) {
+    m='COLLISION!';
+    c='var(--dg)'
+  }
+  else if(buz) {
+    m='BUZZER ON: vehicles on both sides!';
+    c='var(--dg)'
+  }
+  else if(dA) {
+    m='Vehicle on Side A: RED light on Side B';
+    c='var(--wn)'
+  }
+  else if(dB) {
+    m='Vehicle on Side B: RED light on Side A';
+    c='var(--wn)'
+  }
+  else if(done) {
+    m='Run complete. Pick another scenario';
+    c='var(--ok)'
+  }
+  else if(run) {
+    m='Road clear: all lights green';
+    c='var(--ok)'
+  }
+  else {
+    m='Pick a scenario below'
+  }
+
+  if(buz&&t-lastBeep>.4) {
+    beep();
+    lastBeep=t
+  }
+
+  $('st').textContent=m;
+  $('st').style.color=c;
+
+  const f=(x,y,z)=>
+    '<span class="'+(x?'r':'g')+'">'+(x?y:z)+'</span>';
+
+  $('rd').innerHTML=
+    '<span>Sensor A: '+f(dA,'DETECTED','clear')+'</span>'+
+    '<span>Sensor B: '+f(dB,'DETECTED','clear')+'</span>'+
+    '<span>Light on Side A: '+f(redA,'RED','GREEN')+'</span>'+
+    '<span>Light on Side B: '+f(redB,'RED','GREEN')+'</span>'+
+    '<span>Buzzer: '+f(buz,'ON','off')+'</span>';
+
+  requestAnimationFrame(loop)
+}
+
+requestAnimationFrame(loop);
+</script>
+
+</body>
+</html>
